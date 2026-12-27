@@ -1,0 +1,245 @@
+name: QualityOps | Playwright regression
+run-name: "QualityOps #${{ github.run_number }} | ${{ github.event_name }} | ${{ github.ref_name }}"
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '30 4 * * *'
+    - cron: '30 8 * * *'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [Production, QA OCI]
+        default: Production
+      website:
+        description: Website
+        type: choice
+        options: [all, quickheal-india, quickheal-global, quickheal-us, seqrite, guardian, foundation, academy]
+        default: all
+      scope:
+        description: Test pack
+        type: choice
+        options: [full, smoke]
+        default: full
+      priority:
+        description: Priority
+        type: choice
+        options: [all, P1, P2, P3, P4]
+        default: all
+      modules:
+        description: All or comma-separated module IDs (see README)
+        type: string
+        default: all
+permissions:
+  contents: read
+concurrency:
+  group: qualityops-regression-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    name: 1. Plan and validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck && npm run build && npm run validate:offline
+      - name: Resolve test catalog and workers
+        id: plan
+        env:
+          INPUT_ENVIRONMENT: ${{ inputs.environment }}
+          INPUT_WEBSITE: ${{ inputs.website }}
+          INPUT_SCOPE: ${{ inputs.scope }}
+          INPUT_PRIORITY: ${{ inputs.priority }}
+          INPUT_MODULES: ${{ inputs.modules }}
+        run: node scripts/plan.js
+      - uses: actions/upload-artifact@v5
+        with:
+          name: quality-plan
+          path: plan/plan.json
+  test:
+    name: "2. ${{ matrix.name }}"
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v5
+        with:
+          name: quality-plan
+          path: plan
+      - run: npx playwright install --with-deps chromium
+      - name: Run selected tests twice
+        env:
+          WORKER: ${{ matrix.worker }}
+        run: node scripts/worker.js
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: worker-${{ matrix.worker }}
+          path: worker-results/
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: evidence-${{ matrix.worker }}
+          path: |
+            build1.json
+            build2.json
+            playwright-report-build1/
+            playwright-report/
+            test-results/
+          if-no-files-found: warn
+          retention-days: 14
+  report:
+    name: 3. Defect intelligence and task board
+    needs: [plan, test]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      status: ${{ steps.report.outputs.status }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v5
+        continue-on-error: true
+        with:
+          name: quality-plan
+          path: plan
+      - uses: actions/download-artifact@v5
+        continue-on-error: true
+        with:
+          pattern: worker-*
+          path: results
+      - name: Consolidate outcomes and email payload
+        id: report
+        env:
+          PIPELINE_ERROR: ${{ needs.plan.result != 'success' || needs.test.result != 'success' }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+        run: node scripts/report.js
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: quality-report
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: quality-dashboard
+          path: site/
+          if-no-files-found: warn
+          retention-days: 14
+  pages:
+    name: 4. Publish dashboard
+    needs: report
+    if: ${{ needs.report.result == 'success' && github.ref == 'refs/heads/main' && vars.DEPLOY_PAGES == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: quality-dashboard
+          path: site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deploy
+  sheets:
+    name: 5. Google Sheets history
+    needs: report
+    if: ${{ needs.report.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v5
+        with:
+          name: quality-report
+          path: out
+      - name: Export results
+        env:
+          GOOGLE_SHEET_ID: ${{ vars.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEETS_WEBHOOK_URL: ${{ secrets.SHEETS_WEBHOOK_URL }}
+        run: node scripts/sheets.js regression
+  notify:
+    name: 6. Activepieces email
+    needs: report
+    if: ${{ needs.report.result == 'success' && (github.event_name == 'schedule' || contains(fromJSON('["FAILED","FLAKY","ERROR"]'), needs.report.outputs.status)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: quality-report
+          path: out
+      - name: Deliver email payload
+        env:
+          ACTIVEPIECES_WEBHOOK_URL: ${{ secrets.ACTIVEPIECES_WEBHOOK_URL }}
+        run: |
+          if [ -z "$ACTIVEPIECES_WEBHOOK_URL" ]; then
+            echo "::warning::ACTIVEPIECES_WEBHOOK_URL not configured"
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 45 --output /dev/null -H 'Content-Type: application/json' --data-binary @out/payload.json "$ACTIVEPIECES_WEBHOOK_URL"
+  gate:
+    name: 7. Final quality gate
+    needs: [plan, test, report, pages, sheets, notify]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Evaluate actual test and integration outcomes
+        env:
+          STATUS: ${{ needs.report.outputs.status }}
+          REPORT: ${{ needs.report.result }}
+          PAGES: ${{ needs.pages.result }}
+          SHEETS: ${{ needs.sheets.result }}
+          NOTIFY: ${{ needs.notify.result }}
+        run: |
+          echo "Test outcome: $STATUS"
+          if [ "$REPORT" != success ] || [ "$PAGES" = failure ] || [ "$SHEETS" = failure ] || [ "$NOTIFY" = failure ]; then
+            echo "::error::Report or configured integration failed; inspect relevant job."
+            exit 1
+          fi
+          case "$STATUS" in
+            PASSED) ;;
+            FAILED|ERROR) echo "::error::Broken tests or infrastructure error. See quality-report."; exit 1 ;;
+            FLAKY|INCOMPLETE) echo "::warning::Coverage not fully verified: $STATUS. Review task board."; ;;
+            *) echo "::error::Unknown test outcome"; exit 1 ;;
+          esac

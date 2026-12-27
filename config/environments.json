@@ -1,0 +1,12 @@
+{
+ "Production": {},
+ "QA OCI": {
+ "quickheal-india":"https://qaoci.quickheal.co.in",
+ "quickheal-global":"https://qaoci.quickheal.com",
+ "quickheal-us":"https://usqaoci.quickheal.com",
+ "seqrite":"https://devstg.seqrite.com",
+ "guardian":"https://qaoci.guardianav.co.in",
+ "foundation":"https://preprod.quickhealfoundation.org",
+ "academy":"https://devstg.quickhealacademy.com"
+ }
+}

@@ -1,0 +1,159 @@
+name: QualityOps | Cross-platform compatibility
+on:
+  schedule:
+    - cron: '30 12 * * *' # 18:00 IST
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Operating system
+        type: choice
+        options: [all, macos, windows, linux]
+        default: all
+      browser:
+        description: Browser engine
+        type: choice
+        options: [all, chromium, firefox, webkit]
+        default: all
+      website:
+        description: Website
+        type: choice
+        options: [all, quickheal-india, quickheal-global, quickheal-us, seqrite, guardian, foundation, academy]
+        default: all
+permissions:
+  contents: read
+concurrency:
+  group: qualityops-compatibility-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.COMPATIBILITY_ENABLED != 'false' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Plan browser and platform matrix
+        id: plan
+        env:
+          INPUT_OS: ${{ inputs.os }}
+          INPUT_BROWSER: ${{ inputs.browser }}
+          INPUT_WEBSITE: ${{ inputs.website }}
+        run: node scripts/compatibility.js plan
+      - uses: actions/upload-artifact@v5
+        with:
+          name: compatibility-plan
+          path: compat-plan/plan.json
+  test:
+    name: "Test | ${{ matrix.os }} | ${{ matrix.browser }}"
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v5
+        with:
+          name: compatibility-plan
+          path: compat-plan
+      - name: Install browser and Linux system dependencies
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Install browser on Windows or macOS
+        if: runner.os != 'Linux'
+        run: npx playwright install ${{ matrix.browser }}
+      - name: Execute two independent builds
+        env:
+          CELL: ${{ matrix.id }}
+        run: node scripts/compatibility.js run
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: compat-${{ matrix.id }}
+          path: compat-cell/
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: compatibility-evidence-${{ matrix.id }}
+          path: |
+            build1.json
+            build2.json
+            playwright-report-build1/
+            playwright-report/
+            test-results/
+          if-no-files-found: warn
+          retention-days: 14
+  report:
+    name: Compatibility report, Sheets and alerts
+    needs: [plan, test]
+    if: ${{ always() && !cancelled() && needs.plan.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v5
+        continue-on-error: true
+        with:
+          name: compatibility-plan
+          path: compat-plan
+      - uses: actions/download-artifact@v5
+        continue-on-error: true
+        with:
+          pattern: compat-*
+          path: compat-results
+      - name: Aggregate matrix outcomes
+        id: report
+        env:
+          PIPELINE_ERROR: ${{ needs.plan.result != 'success' || needs.test.result != 'success' }}
+        run: node scripts/compatibility.js report
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: compatibility-report
+          path: compat-out/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Export compatibility history to Google Sheets
+        if: ${{ always() && steps.report.outcome == 'success' }}
+        env:
+          GOOGLE_SHEET_ID: ${{ vars.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEETS_WEBHOOK_URL: ${{ secrets.SHEETS_WEBHOOK_URL }}
+        run: node scripts/sheets.js compatibility
+      - name: Send failure-only Activepieces email
+        if: ${{ always() && steps.report.outcome == 'success' && contains(fromJSON('["FAILED","FLAKY","ERROR"]'), steps.report.outputs.status) }}
+        env:
+          ACTIVEPIECES_WEBHOOK_URL: ${{ secrets.ACTIVEPIECES_WEBHOOK_URL }}
+        run: |
+          if [ -z "$ACTIVEPIECES_WEBHOOK_URL" ]; then
+            echo "::warning::ACTIVEPIECES_WEBHOOK_URL not configured"
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 45 --output /dev/null -H 'Content-Type: application/json' --data-binary @compat-out/payload.json "$ACTIVEPIECES_WEBHOOK_URL"
+      - name: Compatibility quality gate
+        if: always()
+        env:
+          STATUS: ${{ steps.report.outputs.status }}
+        run: |
+          case "$STATUS" in
+            PASSED) ;;
+            FLAKY|INCOMPLETE) echo "::warning::Coverage not fully verified: $STATUS" ;;
+            *) echo "::error::Compatibility failed or missing: $STATUS"; exit 1 ;;
+          esac

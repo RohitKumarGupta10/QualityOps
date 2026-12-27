@@ -1,0 +1,20 @@
+{
+  "name": "qualityops",
+  "version": "2.0.0",
+  "private": true,
+  "description": "QualityOps GitHub-hosted Playwright regression and test operations",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "playwright test",
+    "monitor": "node scripts/monitor.js",
+    "finder": "npm run build && node --no-warnings flaky-finder.js",
+    "validate:offline": "node scripts/self-test.js && node scripts/quality-self-test.js",
+    "validate:compatibility": "node scripts/compatibility-self-test.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,14 @@
+[
+ {"id":"health","name":"Website Health","scope":"Browser health and content checks","kind":"browser"},
+ {"id":"product","name":"Product","scope":"Product page and purchase controls","kind":"browser"},
+ {"id":"checkout","name":"Checkout","scope":"Guarded guest cart and checkout UI","kind":"browser"},
+ {"id":"renewal","name":"Renewal","scope":"Renew and multi-renew page controls","kind":"browser"},
+ {"id":"payment","name":"Payment","scope":"QA-only payment control visibility; no transaction","kind":"browser"},
+ {"id":"enterprise","name":"Enterprise","scope":"Seqrite pages and product journeys","kind":"browser"},
+ {"id":"crm","name":"Forms & CRM","scope":"Client-side validation; no lead submitted","kind":"browser"},
+ {"id":"ui","name":"UI & Responsive","scope":"Mobile overflow and visibility","kind":"browser"},
+ {"id":"performance","name":"Performance","scope":"Browser navigation and JavaScript observations","kind":"browser"},
+ {"id":"security","name":"Security & Consent","scope":"Passive HTTPS, headers and consent controls","kind":"browser"},
+ {"id":"seo","name":"SEO & Accessibility","scope":"Metadata, headings, accessible names, robots and sitemap","kind":"browser"},
+ {"id":"defects","name":"Defect Intelligence","scope":"Consolidate two-build results, triage and Google Sheets export","kind":"analysis"}
+]
